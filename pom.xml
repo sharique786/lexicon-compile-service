@@ -62,6 +62,46 @@
         <jacoco.branch.minimum>0.60</jacoco.branch.minimum>
     </properties>
 
+    <profiles>
+        <profile>
+            <id>hyperscan-legacy</id>
+            <activation>
+                <os><family>windows</family></os>
+            </activation>
+            <properties>
+                <hyperscan.version>5.4.0-2.0.0</hyperscan.version>
+            </properties>
+        </profile>
+        <profile>
+            <id>hyperscan-latest</id>
+            <activation>
+                <os><family>unix</family></os> <!-- Linux and macOS -->
+            </activation>
+            <properties>
+                <hyperscan.version>5.4.13-3.1.1</hyperscan.version>
+                <!-- hyperscan 5.4.13-3.1.1 pulls JavaCPP 1.5.12, whose libjnijavacpp.so needs
+                     GLIBC_2.34+ (the Hyperscan .so files themselves need only GLIBC_2.14).
+                     1.5.11's libjnijavacpp.so needs only GLIBC_2.14 and is API-compatible here:
+                     verified on glibc 2.26 and 2.35. Remove once the target VMs have glibc >= 2.34. -->
+                <javacpp.version>1.5.11</javacpp.version>
+            </properties>
+            <dependencyManagement>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.bytedeco</groupId>
+                        <artifactId>javacpp-platform</artifactId>
+                        <version>${javacpp.version}</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>org.bytedeco</groupId>
+                        <artifactId>javacpp</artifactId>
+                        <version>${javacpp.version}</version>
+                    </dependency>
+                </dependencies>
+            </dependencyManagement>
+        </profile>
+    </profiles>
+
     <dependencies>
 
         <!-- ── Spring Boot ─────────────────────────────────────────────── -->

@@ -114,6 +114,10 @@ class LexiconCompileBundleServiceTest {
             for (Match match : scanner.scan(db, text)) {
                 ids.add(match.getMatchedExpression().getId());
             }
+        } catch (Exception e) {
+            // Scanner.close() declares IOException in hyperscan-java 3.x but not 2.x;
+            // catching Exception compiles against both OS-profile versions.
+            throw new IllegalStateException(e);
         }
         return ids;
     }

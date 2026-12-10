@@ -287,7 +287,26 @@ supplementary-plane/emoji handling) classifies each operand and picks:
   space-free.
 
 Don't "simplify" this to one universal strategy — it's handling a real
-linguistic difference, not redundant complexity. **`MultiLanguagePatternBuilder`
+linguistic difference, not redundant complexity.
+
+**Classify from the author's words, never from generated regex** — confirmed-fixed regression.
+`ScriptDetector` counts ASCII letters as LATIN, so the escapes in a generated operand (`\S*`, `\b`,
+`[\s\S]`) used to read as Latin: `सोना* NEAR{2} बाज़ार` became MIXED → char gap → "Pattern is too large";
+a Hangul/Thai wildcard became MIXED_CJK (narrower window); a pure-Arabic wildcard FOLLOWEDBY raised the
+mixed-RTL warning. `PatternCodeGenerator.generateNear`/`generateFollowedBy` now pass the source text
+(`PatternComplexityAnalyzer.collectText`, the same text the complexity estimate uses) to
+`MultiLanguagePatternBuilder.buildNear/buildFollowedBy(…, leftText, rightText)`. **Unknown scripts are
+never LATIN**: Khmer/Tai/Balinese/Javanese map to THAI (space-free), Syriac/Adlam to RTL, any other letter to
+an OTHER category resolving to `MIXED`; `PatternCodeGenerator.isSpaceDelimitedWordCodePoint` uses
+`ScriptDetector.isLatinFamily` (Latin-family letters + COMMON digits) instead of `detect(char) == LATIN`, so
+Khmer no longer gets Latin word boundaries.
+
+**Regex-type term flags** (`/compile/bundle`) come from `HyperscanCompiler.regexTermFlags(pattern)`:
+`CASELESS|DOTALL`, + `UTF8` for a literal non-ASCII char, `\x{>7F}` or `\p`/`\P`, + `UCP` unless the pattern
+has a `\b`/`\B` assertion. They used to come from `ScriptDetector.detect(pattern).recommendedHsFlags()`, which
+gave Cyrillic/Greek/accented regexes no UTF8 (`привет` missed "ПРИВЕТ", `\x{439}` failed to compile) and gave
+any CJK regex UCP (`\b价格\b` failed to compile). A `\b` next to a non-ASCII letter still can never match in
+Hyperscan (no flag set allows it). Covered by `ScriptClassificationTest`. **`MultiLanguagePatternBuilder`
 is reachable from TWO call sites now**: the OR-nested-proximity exception
 above (always, no fallback), and — the common case —
 `TermSyntaxTranslator#resolveSide`'s single-gap-embedded-pattern attempt for
@@ -368,27 +387,61 @@ source character is an ASCII word character** (`[A-Za-z0-9_]`):
   would demand a word character that isn't there. Don't "fix" `bomb` no longer
   matching "bombing" — that is the intended, requested behavior; `bomb*` is
   how an author asks for it.
-- **Terms containing ANY non-ASCII text get no boundaries at all, plus a
-  non-fatal warning** (`TermSyntaxTranslator.translate`, decided once up front
-  via `PatternCodeGenerator.containsNonAscii`, carried as
-  `ParseContext.isWordBoundaries()`): non-ASCII text turns on UCP, and
-  Hyperscan rejects `\b` in UCP mode — the same constraint the
-  `toExpressionFlags` section below documents. Decided from the AST *before*
-  generation because a `\b` already emitted into one leaf can't be taken back
-  when a later leaf turns out to need UCP. A pure-CJK term has no ASCII edge,
-  so nothing is skipped and no warning is added.
+- **Terms containing non-ASCII text get boundaries too — confirmed-fixed
+  regression.** They used to get NONE (UCP rejects `\b`), so one accented word
+  anywhere in a term (`você`, `Gespräch`) turned every short alternative into a
+  substring match: `WA` hit "warst"/"was"/"wants", `msg` hit "msg_type", `ver`
+  hit "leverage" (`NonAsciiWholeWordTest`, using the reported terms/messages).
+  Now `ParseContext.markBoundaryEmitted()` (called by `withWordBoundaries`)
+  makes `computeFlags()` return UTF8 **without UCP** for such a term — verified
+  in real Hyperscan: `\b` compiles under UTF8-only, and CASELESS still folds
+  non-ASCII letters (`ATENÇÃO` matches `atenção`). Cost: `\b`/`\s` are
+  ASCII-only, so an accented letter next to an ASCII edge counts as a boundary
+  (`ber` matches inside "über") — kept deliberately (decision: `\b` stays for
+  ASCII edges). Downstream absorbs it with ONE platform word rule (identical
+  `WordBoundaries` class, `com.db.macs3.ecomms.spectre.util`, in all three services —
+  here in `src/main`, used by the test-tree `ResolvedPatternMatcher`): a word is a run of Latin-family letters
+  (Latin, Greek, Cyrillic, Armenian, Georgian + combining accents), digits and `_`;
+  every other script ends it. Java's own `\b` is wrong both ways (without
+  `UNICODE_CHARACTER_CLASS` `ü` is a separator; with it `用`/`が`/`을` are letters, so
+  `\bWhatsApp\b` missed "用WhatsApp聊"), so every downstream Java check rewrites `\b`
+  via `WordBoundaries.forJava`: the Scan Engine's `UnicodeWordBoundaryVerifier`
+  (re-checks SOM hits of `\b` patterns) and `ResolvedPatternTree.Leaf`, and the
+  Scanner Service's `ResolvedPatternTree.compileLeaf`.
+- **Non-ASCII edges of Latin-family words (`ScriptType.LATIN`: Latin, Greek,
+  Cyrillic, Armenian, Georgian) get an explicit boundary instead of `\b`**:
+  `N = PatternCodeGenerator.NON_WORD` = one character that ends a Latin-family
+  word: ASCII non-word chars, Latin-1/general punctuation and symbols (NBSP, `«»`),
+  and every non-Latin-family script range (Hebrew/Arabic/Indic/Thai, Hangul,
+  CJK/Kana incl. CJK punctuation, fullwidth forms, emoji) — the same platform word
+  rule as `WordBoundaries`, so `café` hits "喝café了" and "café noir". Explicit
+  `\x{…}` ranges compile fine; only `\p{…}` classes are too large. `withWordBoundaries` emits private-use placeholders
+  (`LEAD_BOUNDARY`/`TRAIL_BOUNDARY`); `PatternCodeGenerator.generate` (the public
+  entry — internal recursion is `generateRaw`) resolves them on the finished
+  pattern via `resolveBoundaries`: leading `(?:^|N)` at pattern start / nothing
+  after `\s` / `N` elsewhere; trailing `(?:N|\z)` at pattern end / nothing before
+  `\s` / `N` elsewhere. `über` → `(?:^|N)über\b`, so it no longer matches inside
+  "drüber". Verified in real Hyperscan: `^` anywhere but the start fails
+  ("Embedded start anchors not supported"); `\p{L}` classes fail ("Pattern is
+  too large"); `\W` would treat `ü` as a separator; trailing `(?:N|\z)` IS
+  COMBINATION-safe (only `\b` and `$` are not), so it survives in
+  `combinationLeaves`. Matches consume the neighbouring separator (hit offsets
+  widen by up to one char). **Not applied** to Hebrew/Arabic (attached prefixes:
+  `שוק` must match inside `בשוק`), Indic (attached suffixes), CJK/Kana/Hangul/Thai
+  (no spaces) or emoji — those edges keep no boundary. A term with no `\b`
+  (pure Cyrillic, pure CJK) keeps UCP; `N` is written as explicit `\x` ranges so
+  it is identical under UCP and in Java.
 - **A TRAILING `\b` is rejected by Hyperscan inside a native `COMBINATION`**
   ("Have unordered match in sub-expressions" — verified for `\b`, `$` and
-  `(?:\W|$)` alike; a LEADING `\b` is fine). So the decomposition-FALLBACK
-  leaves of a non-AND-NOT term — the only leaves that become COMBINATION
-  sub-expressions, here *and* in the Scanner Service — are generated with
-  `ParseContext.isTrailingBoundaries() == false`: start-of-word only, with a
-  warning saying so. Everything else (a single merged pattern, both sides of an
-  AND NOT) is a plain expression and gets both boundaries. `translate()` runs
-  `PatternDecomposer.decompose` twice for a non-AND-NOT term that splits: once
-  with full boundaries (supplies `resolvedPatterns` when the merged pattern is
-  used) and once combination-safe (the fallback leaves, and `resolvedPatterns`
-  when they're used — keeping the leaf byte-identity guarantee).
+  `(?:\W|$)` alike; a LEADING `\b` is fine). `regexPattern`/`resolvedPatterns`
+  nevertheless carry BOTH boundaries for decomposed leaves (the Scan Engine
+  zips `regexPattern` leaves into its Java-regex `ResolvedPatternTree`, which is
+  the real hit decision; an earlier leading-only rule let `\bwa` hit "warst").
+  Only the `.hdb` gets a start-of-word-only copy: `TranslationResult.Success#combinationLeaves`
+  → `TermCompilationResult#combinationLeaves` (`@JsonIgnore`) →
+  `HyperscanCombinationHandler` via `combinationSubExpressions()`. That
+  COMBINATION is a looser pre-filter, never stricter. Byte-identity between
+  `regexPattern` leaves and `resolvedPatterns` holds again unconditionally.
 
 **The adaptive gap-width trial compile must not use UCP for a `\b` pattern** — confirmed-fixed regression.
 `MultiLanguagePatternBuilder.compilesUnderHyperscan` trial-compiles candidate gap widths (only once a
@@ -980,3 +1033,24 @@ verification scaffolding, not a repository fixture.
     `rejectSandwichedProximity`; OR/AND may mix, but `AND NOT`/`NEAR`/`FOLLOWEDBY` may not share a level with
     them or each other; chained same-kind proximity is rejected instead of warned. Fixtures and tests that
     relied on `A FOLLOWEDBY{n} B FOLLOWEDBY{m} C` or `X FOLLOWEDBY{n} Y AND NOT (Z)` were parenthesised.
+19. **Whole-word matching for non-ASCII terms; full boundaries on decomposed leaves**: a term with any
+    non-ASCII text used to get no word boundaries, and decomposed leaves only a leading one, producing
+    false hits ("WA" in "warst", "msg" in "msg_type", "ver" in "leverage"). Non-ASCII terms now get word
+    boundaries under UTF8-without-UCP; `regexPattern`/`resolvedPatterns` leaves keep both boundaries; only
+    the `.hdb` COMBINATION uses the internal leading-only `combinationLeaves` copy — see "Literals match as
+    WHOLE WORDS" above.
+20. **Explicit boundaries on non-ASCII Latin-family edges**: `über` used to get no leading boundary (Hyperscan's
+    `\b` cannot see `ü`) and matched inside "drüber"; such edges now resolve to `(?:^|N)` / `(?:N|\z)` / `N` /
+    nothing by position (`PatternCodeGenerator.resolveBoundaries`). ASCII edges keep `\b`. Hebrew/Arabic/Indic/
+    CJK edges deliberately unchanged.
+21. **One platform word rule for mixed-language text**: a 45-case mixed-script check found that an English
+    word glued to CJK/Kana/Hangul ("用WhatsApp聊", "stockが", "stock을") was rejected downstream (Java's `\b`
+    treats those as letters) and an accented word glued to CJK ("喝café了") never hit in Hyperscan (`N` was
+    ASCII-only). `NON_WORD` now also covers non-Latin-family scripts and Unicode punctuation; the downstream
+    services evaluate every `\b` via `WordBoundaries` (see "Literals match as WHOLE WORDS"). Covered by
+    `NonAsciiWholeWordTest.mixedLanguageMatrix_downstream` / `accentedEdge_nextToOtherScriptsAndUnicodePunctuation`.
+22. **Script classification and Regex-type flags**: NEAR/FOLLOWEDBY operands are classified from source words,
+    not generated regex; unknown scripts are no longer reported as LATIN (Khmer etc. → char gap, no Latin
+    boundaries); Regex-type flags follow pattern content (`HyperscanCompiler.regexTermFlags`). `WordBoundaries`
+    moved from the test tree to `src/main/.../util`, the same package as the downstream copies. See
+    "Character-based vs. token-based proximity gaps".

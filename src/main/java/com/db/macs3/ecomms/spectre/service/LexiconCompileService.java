@@ -126,7 +126,8 @@ public class LexiconCompileService {
                         term, success.hsPatterns(), success.hsFlags(),
                         success.requiresExclusionCheck(), success.exclusionRegexs(),
                         success.resolvedPattern(),
-                        success.patternFormulaTemplate(), success.exclusionFormulaTemplate());
+                        success.patternFormulaTemplate(), success.exclusionFormulaTemplate(),
+                        success.combinationLeaves());
             }
         };
     }

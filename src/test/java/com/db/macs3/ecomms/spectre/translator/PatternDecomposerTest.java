@@ -105,7 +105,8 @@ class PatternDecomposerTest {
                 + "(wordO* OR wordP* wordQ OR wordR* wordS OR wordT))";
         var s = translateOk("price AND " + overBudgetNestedFollowedBy);
         assertThat(s.hsPatterns()).hasSize(4); // "price" + the 3 leaves the nested chain decomposes into
-        assertThat(s.hsPatterns().getFirst()).isEqualTo("\\bprice");
-        assertThat(s.resolvedPattern()).startsWith("\\bprice AND ");
+        assertThat(s.hsPatterns().getFirst()).isEqualTo("\\bprice\\b");
+        assertThat(s.resolvedPattern()).startsWith("\\bprice\\b AND ");
+        assertThat(s.combinationLeaves().getFirst()).isEqualTo("\\bprice"); // .hdb COMBINATION copy
     }
 }

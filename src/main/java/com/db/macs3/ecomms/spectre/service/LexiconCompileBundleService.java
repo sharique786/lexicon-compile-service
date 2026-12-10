@@ -6,7 +6,6 @@ import com.db.macs3.ecomms.spectre.model.CompileResponse;
 import com.db.macs3.ecomms.spectre.model.InvalidTermIdException;
 import com.db.macs3.ecomms.spectre.model.TermCompilationResult;
 import com.db.macs3.ecomms.spectre.model.TypedCompileRequest;
-import com.db.macs3.ecomms.spectre.util.ScriptDetector;
 import com.gliwka.hyperscan.wrapper.Expression;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -30,8 +29,8 @@ import java.util.regex.Pattern;
  *   <li>{@code NATURAL_LANGUAGE} — {@link LexiconCompileService#compileTerm}, identical to {@code /compile}.</li>
  *   <li>{@code REGEX} — {@code termDescription} is already PCRE and is validated and compiled as given, with
  *       no translation and no {@code resolvedPatterns}. Flags come from
- *       {@code ScriptDetector.detect(pattern).recommendedHsFlags()}: {@code CASELESS|DOTALL} for a Latin
- *       pattern, plus {@code UTF8|UCP} for anything else. {@code requiresExclusionCheck} is always false.</li>
+ *       {@link HyperscanCompiler#regexTermFlags}: {@code CASELESS|DOTALL}, plus {@code UTF8} for non-ASCII
+ *       content and {@code UCP} unless the pattern uses {@code \b}. {@code requiresExclusionCheck} is always false.</li>
  * </ul>
  *
  * <p><b>Term ids.</b> Every {@code termId} must end with {@code ::<n>} ({@code n} a non-negative
@@ -213,13 +212,13 @@ public class LexiconCompileBundleService {
 
     /**
      * Compiles a Regex-type term: the pattern is {@code termDescription} verbatim. Flags are derived from
-     * the pattern's script (so a raw Korean or Arabic regex gets UTF8/UCP without the caller knowing the
-     * bitmask), and the pattern is validated with real Hyperscan. A rejection is a FAILED result with the
+     * the pattern's content ({@link HyperscanCompiler#regexTermFlags}), so a Cyrillic or Korean regex gets
+     * UTF8 without the caller knowing the bitmask, and the pattern is validated with real Hyperscan. A rejection is a FAILED result with the
      * Hyperscan message in {@code errorLog}.
      */
     private TermCompilationResult compileRegexTerm(TypedCompileRequest.TermInput termInput) {
         String pattern = termInput.termDescription();
-        int hyperscanFlags = ScriptDetector.detect(pattern).recommendedHsFlags();
+        int hyperscanFlags = HyperscanCompiler.regexTermFlags(pattern);
 
         HyperscanCompiler.ValidationResult validation = compiler.validate(pattern, hyperscanFlags);
 

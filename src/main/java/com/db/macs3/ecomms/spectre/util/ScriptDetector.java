@@ -28,13 +28,17 @@ import java.util.Set;
  * </ol>
  * Greek, Cyrillic, Armenian and Georgian are grouped with Latin; Tibetan is grouped with the
  * Indic scripts, since it separates words with spaces. Other RTL scripts (Thaana, N'Ko, Samaritan,
- * Mandaic) count as Arabic.
+ * Mandaic, Syriac, Adlam) count as Arabic. Khmer, the Tai scripts, Balinese and Javanese are written
+ * without spaces and count as Thai. A letter of any other script (Ethiopic, Mongolian, Yi, …) is
+ * "other" and resolves to {@link ScriptType#MIXED}; it used to be ignored, so a pure Khmer term was
+ * reported as LATIN.
  *
- * <p><b>What is ignored.</b> Non-letter ASCII (digits, whitespace, punctuation, regex
- * metacharacters) is skipped so regex fragments such as {@code \s+} in a generated pattern do not
- * affect classification; ASCII letters count as LATIN, so {@code detectCombined("insider", "내부자")}
- * is MIXED_CJK rather than HANGUL. Combining marks, zero-width joiners, directional marks and the
- * BOM are skipped. Emoji, symbols and historic scripts are ignored.
+ * <p><b>Pass the author's text, not a generated pattern.</b> ASCII letters count as LATIN (so
+ * {@code detectCombined("insider", "내부자")} is MIXED_CJK rather than HANGUL), which means the letters
+ * of regex escapes such as {@code \S*}, {@code \b} or {@code [\s\S]} would count too: {@code सोना\S*}
+ * reads as Devanagari + Latin. {@code PatternCodeGenerator} therefore classifies NEAR/FOLLOWEDBY
+ * operands from their source words ({@code PatternComplexityAnalyzer#collectText}). Non-letter ASCII,
+ * combining marks, zero-width joiners, directional marks, the BOM, emoji and symbols are skipped.
  */
 public final class ScriptDetector {
 
@@ -86,7 +90,13 @@ public final class ScriptDetector {
         /**
          * Latin-family and related European scripts (Greek, Cyrillic, etc.).
          */
-        LATIN
+        LATIN,
+        /**
+         * A letter of a script none of the above covers (Ethiopic, Mongolian, Cherokee, Yi, …). Whether
+         * it separates words with spaces is unknown, so it resolves to the conservative
+         * {@link ScriptType#MIXED} character gap — never to LATIN.
+         */
+        OTHER
     }
 
     // ── Public API ─────────────────────────────────────────────────────────
@@ -211,10 +221,13 @@ public final class ScriptDetector {
             case UScript.HEBREW -> Category.HEBREW;
 
             // Other RTL scripts
-            case UScript.THAANA, UScript.NKO, UScript.SAMARITAN, UScript.MANDAIC -> Category.OTHER_RTL;
+            case UScript.THAANA, UScript.NKO, UScript.SAMARITAN, UScript.MANDAIC,
+                 UScript.SYRIAC, UScript.ADLAM -> Category.OTHER_RTL;
 
-            // Space-free Southeast Asian (Thai, Lao, Myanmar have NO word spaces)
-            case UScript.THAI, UScript.LAO, UScript.MYANMAR -> Category.THAI;
+            // Space-free Southeast Asian scripts: no spaces between words
+            case UScript.THAI, UScript.LAO, UScript.MYANMAR, UScript.KHMER,
+                 UScript.LANNA, UScript.NEW_TAI_LUE, UScript.TAI_LE, UScript.TAI_VIET,
+                 UScript.BALINESE, UScript.JAVANESE -> Category.THAI;
 
             // Space-delimited Indic scripts (words ARE separated by whitespace)
             // Tibetan: uses tsheg between syllables but spaces between words → INDIC
@@ -225,9 +238,31 @@ public final class ScriptDetector {
             // Latin-family and closely related European scripts
             case UScript.LATIN, UScript.GREEK, UScript.CYRILLIC, UScript.ARMENIAN, UScript.GEORGIAN -> Category.LATIN;
 
-            // emoji, symbols, private-use, historic scripts → ignore
-            default -> null;
+            // Shared characters (emoji, symbols, punctuation, digits, combining marks) carry no script
+            // signal; a letter of any other script is OTHER, so it can never pass for Latin.
+            case UScript.COMMON, UScript.INHERITED, UScript.UNKNOWN -> null;
+            default -> Character.isLetter(cp) ? Category.OTHER : null;
         };
+    }
+
+    /**
+     * True for a letter or digit that belongs to a Latin-family word (Latin, Greek, Cyrillic, Armenian,
+     * Georgian), the scripts whose words are whole tokens between spaces. Digits shared by every script
+     * (script COMMON, e.g. ASCII and fullwidth digits) count too. Every other script is false — including
+     * scripts this class does not otherwise recognise, which {@link #detect} used to report as LATIN.
+     */
+    public static boolean isLatinFamily(int cp) {
+        if (!Character.isLetterOrDigit(cp)) {
+            return false;
+        }
+        if (cp <= 0x7F) {
+            return true;
+        }
+        int script = UScript.getScript(cp);
+        if (script == UScript.COMMON || script == UScript.INHERITED) {
+            return Character.isDigit(cp);
+        }
+        return toCategory(cp) == Category.LATIN;
     }
 
     // ── Private: resolution ────────────────────────────────────────────────
@@ -241,7 +276,7 @@ public final class ScriptDetector {
      * "other RTL" {@link ScriptType}).
      */
     private enum PrimaryScript {
-        CJK, KANA, HANGUL, THAI, ARABIC, HEBREW, INDIC, LATIN
+        CJK, KANA, HANGUL, THAI, ARABIC, HEBREW, INDIC, LATIN, OTHER
     }
 
     /**
@@ -289,6 +324,7 @@ public final class ScriptDetector {
                 case HEBREW -> PrimaryScript.HEBREW;
                 case INDIC -> PrimaryScript.INDIC;
                 case LATIN -> PrimaryScript.LATIN;
+                case OTHER -> PrimaryScript.OTHER;
             });
         }
         return signals;
@@ -311,6 +347,7 @@ public final class ScriptDetector {
             case HEBREW -> ScriptType.HEBREW;
             case INDIC -> ScriptType.DEVANAGARI;
             case LATIN -> ScriptType.LATIN;
+            case OTHER -> ScriptType.MIXED;
         };
     }
 
@@ -331,7 +368,7 @@ public final class ScriptDetector {
 
         boolean hasRtl = signals.contains(PrimaryScript.ARABIC) || signals.contains(PrimaryScript.HEBREW);
         boolean hasSpaceDelimited = signals.contains(PrimaryScript.LATIN) || signals.contains(PrimaryScript.INDIC);
-        if (hasRtl && hasSpaceDelimited) {
+        if (hasRtl && hasSpaceDelimited && !signals.contains(PrimaryScript.OTHER)) {
             return ScriptType.MIXED_RTL;
         }
 
@@ -361,7 +398,8 @@ public final class ScriptDetector {
                 || cats.contains(Category.KANA)
                 || cats.contains(Category.HANGUL)
                 || cats.contains(Category.THAI)
-                || cats.contains(Category.INDIC);
+                || cats.contains(Category.INDIC)
+                || cats.contains(Category.OTHER);
         return hasAnyRtl && !hasNonRtl;
     }
 

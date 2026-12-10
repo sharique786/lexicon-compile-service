@@ -60,6 +60,10 @@ public sealed interface TranslationResult
      *                               never part of the JSON response, used by {@code HyperscanCombinationHandler}
      * @param exclusionFormulaTemplate the same for {@code exclusionRegexs}; null when
      *                               {@code requiresExclusionCheck} is false
+     * @param combinationLeaves      for a decomposed non-AND-NOT term only: the same leaves as
+     *                               {@code hsPatterns}, in the same order, but with no trailing {@code \b}
+     *                               (Hyperscan rejects one inside a native COMBINATION). Used only for the
+     *                               {@code .hdb} sub-expressions; never part of the JSON response. Null otherwise.
      */
     record Success(
             List<String> hsPatterns,
@@ -69,10 +73,24 @@ public sealed interface TranslationResult
             List<String> warnings,
             String resolvedPattern,
             String patternFormulaTemplate,
-            String exclusionFormulaTemplate
+            String exclusionFormulaTemplate,
+            List<String> combinationLeaves
     ) implements TranslationResult {
 
+        /**
+         * A result with no separate COMBINATION-safe leaves.
+         */
+        public Success(List<String> hsPatterns, int hsFlags, boolean requiresExclusionCheck,
+                       List<String> exclusionRegexs, List<String> warnings, String resolvedPattern,
+                       String patternFormulaTemplate, String exclusionFormulaTemplate) {
+            this(hsPatterns, hsFlags, requiresExclusionCheck, exclusionRegexs, warnings, resolvedPattern,
+                    patternFormulaTemplate, exclusionFormulaTemplate, null);
+        }
+
         public Success {
+            if (combinationLeaves != null && hsPatterns != null && combinationLeaves.size() != hsPatterns.size()) {
+                throw new IllegalArgumentException("combinationLeaves must mirror hsPatterns one-to-one");
+            }
             if (hsPatterns == null || hsPatterns.isEmpty()) {
                 throw new IllegalArgumentException("hsPatterns must not be null or empty");
             }

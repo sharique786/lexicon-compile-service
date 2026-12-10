@@ -8,8 +8,12 @@ import java.util.List;
  * whether the term needs UTF8/UCP, the (at most one) AND NOT exclusion pattern, warnings, and how
  * literals are wrapped in word boundaries.
  *
- * <p><b>Flags.</b> {@link #computeFlags()} gives {@code CASELESS}, plus {@code UTF8|UCP} once any
- * non-ASCII character (including emoji) was encoded. {@code DOTALL} is not set because no generated
+ * <p><b>Flags.</b> {@link #computeFlags()} gives {@code CASELESS}, plus {@code UTF8} once any
+ * non-ASCII character (including emoji) was encoded, plus {@code UCP} alongside it ONLY when no
+ * {@code \b} word boundary was emitted ({@link #markBoundaryEmitted()}): Hyperscan rejects {@code \b}
+ * under UCP, while UTF8 alone accepts it and still folds case for non-ASCII letters (verified against
+ * real Hyperscan). Without UCP, {@code \b}/{@code \s}/{@code \w} are ASCII-only, so a non-ASCII letter
+ * next to an ASCII edge counts as a boundary — far closer to whole-word than no boundary at all. {@code DOTALL} is not set because no generated
  * gap uses a bare {@code .}; every gap is built from {@code \s}, {@code \S} or {@code [\s\S]}.
  *
  * <p><b>Exclusion.</b> {@code AND NOT} cannot be one Hyperscan expression, so {@link #exclusionRegex}
@@ -43,6 +47,7 @@ class ParseContext {
     static final int MAX_AND_OPERANDS = 5;
 
     private boolean needsUtf8 = false;
+    private boolean boundaryEmitted = false;
     private String exclusionRegex = null;
     private final List<String> warnings = new ArrayList<>();
     private final boolean wordBoundaries;
@@ -62,9 +67,8 @@ class ParseContext {
     /**
      * @param wordBoundaries     whether {@link PatternCodeGenerator} wraps literal
      *                           words/phrases in {@code \b...\b}. {@link TermSyntaxTranslator}
-     *                           passes {@code false} for a term containing any non-ASCII
-     *                           text, because that term's flags will include UCP, and
-     *                           Hyperscan rejects {@code \b} in UCP mode.
+     *                           always passes {@code true} for a real term, non-ASCII ones
+     *                           included — UCP is then dropped (see {@link #computeFlags()}).
      * @param trailingBoundaries whether the END edge of a literal gets its {@code \b}. Must be
      *                           {@code false} for leaves that will be sub-expressions of a native
      *                           {@code HS_FLAG_COMBINATION} (a decomposition-fallback term with no
@@ -93,6 +97,14 @@ class ParseContext {
      */
     boolean isWordBoundaries() {
         return wordBoundaries;
+    }
+
+    /**
+     * Records that a {@code \b} was emitted into this term's pattern text, so {@link #computeFlags()}
+     * must not add UCP (Hyperscan rejects {@code \b} in UCP mode).
+     */
+    void markBoundaryEmitted() {
+        this.boundaryEmitted = true;
     }
 
     /**
@@ -163,14 +175,17 @@ class ParseContext {
      * <ul>
      *   <li>CASELESS (1)  — always</li>
      *   <li>UTF8    (32)  — if non-ASCII present</li>
-     *   <li>UCP     (64)  — alongside UTF8 (makes \\s/\\S honour Unicode,
-     *       critical for Arabic, Korean, CJK, Hebrew)</li>
+     *   <li>UCP     (64)  — alongside UTF8, unless a \\b was emitted ({@link #markBoundaryEmitted()};
+     *       Hyperscan rejects \\b under UCP). A term with no ASCII word edge (e.g. pure CJK) keeps it.</li>
      * </ul>
      */
     int computeFlags() {
         int flags = HS_FLAG_CASELESS;
         if (needsUtf8) {
-            flags |= HS_FLAG_UTF8 | HS_FLAG_UCP;
+            flags |= HS_FLAG_UTF8;
+            if (!boundaryEmitted) {
+                flags |= HS_FLAG_UCP;
+            }
         }
         return flags;
     }

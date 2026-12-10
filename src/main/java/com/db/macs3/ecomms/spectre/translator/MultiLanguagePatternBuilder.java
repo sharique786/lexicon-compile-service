@@ -100,6 +100,7 @@ public final class MultiLanguagePatternBuilder {
     /**
      * The trial flags for a pattern containing {@code \b}: the same set without UTF8/UCP, which
      * is what an ASCII whole-word term really compiles under (Hyperscan rejects {@code \b} in UCP mode).
+     * {@link #compilesUnderHyperscan} adds UTF8 (never UCP) back when the pattern has non-ASCII text.
      */
     private static final EnumSet<ExpressionFlag> TRIAL_COMPILE_FLAGS_ASCII = EnumSet.of(
             ExpressionFlag.CASELESS, ExpressionFlag.DOTALL, ExpressionFlag.SOM_LEFTMOST);
@@ -163,7 +164,17 @@ public final class MultiLanguagePatternBuilder {
      * @param maxDistance  the author's distance n, in word gaps
      */
     public static BuildResult buildNear(String leftOperand, String rightOperand, int maxDistance) {
-        ScriptType script = ScriptDetector.detectCombined(leftOperand, rightOperand);
+        return buildNear(leftOperand, rightOperand, maxDistance, leftOperand, rightOperand);
+    }
+
+    /**
+     * {@link #buildNear(String, String, int)}, with the script classified from the operands' source
+     * words ({@code leftText}/{@code rightText}) instead of their generated pattern text, whose regex
+     * escapes ({@code \S*}, {@code \b}, {@code [\s\S]}) would otherwise read as Latin letters.
+     */
+    public static BuildResult buildNear(String leftOperand, String rightOperand, int maxDistance,
+                                        String leftText, String rightText) {
+        ScriptType script = ScriptDetector.detectCombined(leftText, rightText);
         // Trial shape used only to test-compile candidate gap widths against real
         // Hyperscan (see charBasedGap/wordBasedGap) — the real bidirectional NEAR
         // shape, with this term's actual (possibly OR-expanded) operand text baked
@@ -200,7 +211,16 @@ public final class MultiLanguagePatternBuilder {
      * @param maxDistance  the author's distance n, in word gaps
      */
     public static BuildResult buildFollowedBy(String leftOperand, String rightOperand, int maxDistance) {
-        ScriptType script = ScriptDetector.detectCombined(leftOperand, rightOperand);
+        return buildFollowedBy(leftOperand, rightOperand, maxDistance, leftOperand, rightOperand);
+    }
+
+    /**
+     * {@link #buildFollowedBy(String, String, int)}, with the script and the RTL check taken from the
+     * operands' source words — see {@link #buildNear(String, String, int, String, String)}.
+     */
+    public static BuildResult buildFollowedBy(String leftOperand, String rightOperand, int maxDistance,
+                                              String leftText, String rightText) {
+        ScriptType script = ScriptDetector.detectCombined(leftText, rightText);
         // See buildNear for why this trial shape matters — here it's the real
         // directional FOLLOWEDBY shape instead of the bidirectional NEAR one.
         IntFunction<String> trial = script.isCharBased()
@@ -214,11 +234,11 @@ public final class MultiLanguagePatternBuilder {
 
         // Warn for mixed RTL+LTR FOLLOWEDBY — reading order may differ visually
         String rtlWarning = null;
-        if (ScriptDetector.hasRtlComponent(leftOperand, rightOperand)
-                && !ScriptDetector.isPurelyRtl(leftOperand, rightOperand)) {
+        if (ScriptDetector.hasRtlComponent(leftText, rightText)
+                && !ScriptDetector.isPurelyRtl(leftText, rightText)) {
             rtlWarning = "FOLLOWEDBY with mixed RTL+LTR operands matches in logical "
                     + "(stored) byte order, not visual reading order. "
-                    + "Verify the intended direction for: '" + leftOperand + "' FOLLOWEDBY '" + rightOperand + "'";
+                    + "Verify the intended direction for: '" + leftText + "' FOLLOWEDBY '" + rightText + "'";
             log.warn(rtlWarning);
         }
         if (gapResult.hasWarning()) {
@@ -436,11 +456,22 @@ public final class MultiLanguagePatternBuilder {
      * be blocked by an environment problem, and {@code HyperscanCompiler.validate()} remains the
      * authoritative check.
      */
-    private static boolean compilesUnderHyperscan(String pattern) {
+    private static boolean compilesUnderHyperscan(String rawPattern) {
+        // The candidate still carries non-ASCII boundary placeholders; resolve them as if this
+        // fragment were the whole pattern (the shape that gets trial-compiled).
+        String pattern = PatternCodeGenerator.resolveBoundaries(rawPattern);
         // A pattern with a \b belongs to a whole-word (ASCII-only) term, which really compiles
         // without UTF8/UCP — and Hyperscan rejects \b under UCP, so trialling it under the
         // non-Latin flags would fail every width and collapse the gap to nothing.
-        EnumSet<ExpressionFlag> flags = pattern.contains("\\b") ? TRIAL_COMPILE_FLAGS_ASCII : TRIAL_COMPILE_FLAGS;
+        // A \b pattern that also has non-ASCII text (e.g. "você NEAR{40} whatsapp") compiles under
+        // UTF8 without UCP — see ParseContext#computeFlags — so trial it that way.
+        EnumSet<ExpressionFlag> flags = TRIAL_COMPILE_FLAGS;
+        if (pattern.contains("\\b")) {
+            flags = EnumSet.copyOf(TRIAL_COMPILE_FLAGS_ASCII);
+            if (pattern.contains("\\x{") || pattern.chars().anyMatch(c -> c > 0x7F)) {
+                flags.add(ExpressionFlag.UTF8);
+            }
+        }
         try {
             Expression expression = new Expression(pattern, flags);
             try (Database db = Database.compile(expression)) {

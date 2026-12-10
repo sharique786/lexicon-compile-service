@@ -146,7 +146,10 @@ public class HyperscanCombinationHandler {
         // NEAR/FOLLOWEDBY structure, no AND NOT — native COMBINATION remains safe here (no
         // negation involved) — see class Javadoc for why this path is unaffected by the AND
         // NOT fix, and now fires unconditionally rather than only when over budget.
-        List<Integer> leafIds = addQuietSide(requiredPatterns, termResult.hyperscanFlags(), idAllocator, expressionsOut);
+        // combinationSubExpressions(): the start-of-word-only copy of the leaves when the translator
+        // supplied one — Hyperscan rejects a trailing \b inside a COMBINATION sub-expression.
+        List<Integer> leafIds = addQuietSide(termResult.combinationSubExpressions(), termResult.hyperscanFlags(),
+                idAllocator, expressionsOut);
         String combinationFormula = "(" + applyFormulaTemplate(termResult.patternFormulaTemplate(), leafIds) + ")";
         expressionsOut.add(new Expression(combinationFormula, compiler.toCombinationExpressionFlags(), termNumber));
         return new ExpressionAssignment(termNumber, null, null, combinationFormula);

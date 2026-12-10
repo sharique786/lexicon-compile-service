@@ -20,6 +20,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @DisplayName("TermSyntaxTranslator")
 class TermSyntaxTranslatorTest {
+    /** Non-ASCII (Latin-family) edge boundaries, as PatternCodeGenerator resolves them. */
+    static final String NW = PatternCodeGenerator.NON_WORD;
+    static final String LEAD = "(?:^|" + NW + ")";
+    static final String TRAIL = "(?:" + NW + "|\\z)";
+
 
     private TermSyntaxTranslator translator;
 
@@ -125,7 +130,7 @@ class TermSyntaxTranslatorTest {
         @DisplayName("Unwrapped multi-word OR-alternative nested inside an otherwise-wrapped group is also accepted")
         void unwrappedNestedAlternativeAccepted() {
             var s = translateOk("(für dich OR für Sie)");
-            assertThat(s.hsPatterns().getFirst()).isEqualTo("(?:f\u00fcr dich|f\u00fcr Sie)");
+            assertThat(s.hsPatterns().getFirst()).isEqualTo("(?:\\bf\u00fcr dich\\b|\\bf\u00fcr Sie\\b)");
         }
 
         @Test
@@ -213,7 +218,7 @@ class TermSyntaxTranslatorTest {
         @DisplayName("THE REPORTED BUG: suffix wildcard on a non-ASCII word must still convert to \\S*")
         void wildcardOnNonAsciiWord_theReportedBug() {
             var s = translateOk("(verschwör*)");
-            assertThat(s.hsPatterns().getFirst()).isEqualTo("verschw\u00f6r\\S*");
+            assertThat(s.hsPatterns().getFirst()).isEqualTo("\\bverschw\u00f6r\\S*");
             assertThat(s.hsPatterns().getFirst()).doesNotContain("r*"); // bare, un-expanded '*' must not survive
         }
 
@@ -221,7 +226,7 @@ class TermSyntaxTranslatorTest {
         @DisplayName("Prefix wildcard on a non-ASCII word")
         void prefixWildcardOnNonAsciiWord() {
             var s = translateOk("(*händler)");
-            assertThat(s.hsPatterns().getFirst()).isEqualTo("\\S*h\u00e4ndler");
+            assertThat(s.hsPatterns().getFirst()).isEqualTo("\\S*h\u00e4ndler\\b");
         }
 
         @Test
@@ -537,9 +542,10 @@ class TermSyntaxTranslatorTest {
                 + "flattening it indistinguishably from a left-associative chain")
         void nearNestedAsRightOperand_resolvedPatternsRetainsGrouping() {
             var s = translateOk("(manipulate OR front run) NEAR{5} ((price OR spread) NEAR{5} stock)");
-            assertThat(s.hsPatterns()).containsExactly("(?:\\bmanipulate|\\bfront run)", "(?:\\bprice|\\bspread)", "\\bstock");
+            assertThat(s.hsPatterns()).containsExactly("(?:\\bmanipulate\\b|\\bfront run\\b)", "(?:\\bprice\\b|\\bspread\\b)", "\\bstock\\b");
             assertThat(s.resolvedPattern()).isEqualTo(
-                    "((?:\\bmanipulate|\\bfront run)) NEAR{5} (((?:\\bprice|\\bspread)) NEAR{5} \\bstock)");
+                    "((?:\\bmanipulate\\b|\\bfront run\\b)) NEAR{5} (((?:\\bprice\\b|\\bspread\\b)) NEAR{5} \\bstock\\b)");
+            assertThat(s.combinationLeaves()).containsExactly("(?:\\bmanipulate|\\bfront run)", "(?:\\bprice|\\bspread)", "\\bstock");
         }
 
         @Test
@@ -572,7 +578,7 @@ class TermSyntaxTranslatorTest {
         @DisplayName("Right-nesting three levels deep wraps each nested level in its own parentheses")
         void deeplyRightNested_wrapsEachLevel() {
             var s = translateOk("(a) NEAR{5} ((b) NEAR{4} ((c) NEAR{3} (d)))");
-            assertThat(s.resolvedPattern()).isEqualTo("\\ba NEAR{5} (\\bb NEAR{4} (\\bc NEAR{3} \\bd))");
+            assertThat(s.resolvedPattern()).isEqualTo("\\ba\\b NEAR{5} (\\bb\\b NEAR{4} (\\bc\\b NEAR{3} \\bd\\b))");
         }
     }
 
@@ -1039,13 +1045,13 @@ class TermSyntaxTranslatorTest {
             var s = translateOk(term);
 
             assertThat(s.hsPatterns()).containsExactly(
-                    "(?:versuch nicht|mach\\S* nicht|tu\\S* nicht|vermeide)",
-                    "(?:frontrun\\S*|front run\\S*|übergeh\\S*|überspring\\S*)",
-                    "(?:das|dies|mich|sie|flow|Druck|Ausdruck)");
+                    "(?:\\bversuch nicht\\b|\\bmach\\S* nicht\\b|\\btu\\S* nicht\\b|\\bvermeide\\b)",
+                    "(?:\\bfrontrun\\S*|\\bfront run\\S*|" + LEAD + "übergeh\\S*|" + LEAD + "überspring\\S*)",
+                    "(?:\\bdas\\b|\\bdies\\b|\\bmich\\b|\\bsie\\b|\\bflow\\b|\\bDruck\\b|\\bAusdruck\\b)");
             assertThat(s.resolvedPattern()).isEqualTo(
-                    "(((?:versuch nicht|mach\\S* nicht|tu\\S* nicht|vermeide)) FOLLOWEDBY{4} "
-                    + "((?:frontrun\\S*|front run\\S*|übergeh\\S*|überspring\\S*))) FOLLOWEDBY{4} "
-                    + "((?:das|dies|mich|sie|flow|Druck|Ausdruck))");
+                    "(((?:\\bversuch nicht\\b|\\bmach\\S* nicht\\b|\\btu\\S* nicht\\b|\\bvermeide\\b)) FOLLOWEDBY{4} "
+                    + "((?:\\bfrontrun\\S*|\\bfront run\\S*|" + LEAD + "übergeh\\S*|" + LEAD + "überspring\\S*))) FOLLOWEDBY{4} "
+                    + "((?:\\bdas\\b|\\bdies\\b|\\bmich\\b|\\bsie\\b|\\bflow\\b|\\bDruck\\b|\\bAusdruck\\b))");
         }
 
         @Test

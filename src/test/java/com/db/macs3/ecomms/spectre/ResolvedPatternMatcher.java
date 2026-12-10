@@ -1,5 +1,7 @@
 package com.db.macs3.ecomms.spectre;
 
+import com.db.macs3.ecomms.spectre.util.WordBoundaries;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -251,7 +253,7 @@ public final class ResolvedPatternMatcher {
                 return new ChainElement.Group(parseChain(inner, javaFlags));
             }
         }
-        return new ChainElement.Leaf(Pattern.compile(segment, javaFlags));
+        return new ChainElement.Leaf(Pattern.compile(WordBoundaries.forJava(segment), javaFlags));
     }
 
     /**

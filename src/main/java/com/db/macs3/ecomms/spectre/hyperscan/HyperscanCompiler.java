@@ -13,6 +13,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
 
 /**
  * Validates PCRE patterns with the real native Hyperscan library ({@code com.gliwka.hyperscan}
@@ -155,6 +157,63 @@ public class HyperscanCompiler {
      */
     public String getHyperscanVersion() {
         return HYPERSCAN_VERSION;
+    }
+
+    // ── Regex-type term flags ─────────────────────────────────────────────────
+
+    /**
+     * The flag bitmask for a caller-supplied Regex-type pattern, decided from what the pattern
+     * contains rather than from its script:
+     * <ul>
+     *   <li>{@code CASELESS|DOTALL} always;</li>
+     *   <li>{@code UTF8} when the pattern has a literal non-ASCII character, an {@code \x{…}} escape
+     *       above {@code 0x7F}, or a Unicode property ({@code \p}/{@code \P}) — without it Hyperscan
+     *       compares UTF-8 bytes, so CASELESS cannot fold {@code П}/{@code п} and {@code \x{439}} does
+     *       not compile;</li>
+     *   <li>{@code UCP} alongside UTF8, unless the pattern uses {@code \b}/{@code \B}, which Hyperscan
+     *       rejects under UCP.</li>
+     * </ul>
+     * Deciding by script was wrong both ways: Cyrillic, Greek and accented Latin count as the Latin
+     * script and got no UTF8, while any CJK character added UCP and broke a {@code \b} pattern.
+     *
+     * <p>Without UCP, {@code \b} is ASCII-only, so a {@code \b} next to a non-ASCII letter
+     * ({@code \bпривет\b}) can still never match; Hyperscan offers no flag combination that fixes this.
+     */
+    public static int regexTermFlags(String pattern) {
+        int flags = HS_FLAG_CASELESS | HS_FLAG_DOTALL;
+        if (pattern == null || !needsUtf8(pattern)) {
+            return flags;
+        }
+        return flags | HS_FLAG_UTF8 | (hasWordBoundaryAssertion(pattern) ? 0 : HS_FLAG_UCP);
+    }
+
+    /**
+     * An unescaped {@code \p}/{@code \P}, or an {@code \x{…}} escape whose value is above {@code 0x7F}
+     * (leading zeros ignored): preceded by an even number of backslashes, so {@code \\x{439}} — an
+     * escaped backslash followed by text — does not count.
+     */
+    private static final Pattern UNICODE_ESCAPE = Pattern.compile(
+            "(?<!\\\\)(?:\\\\\\\\)*\\\\(?:[pP]|x\\{\\s*0*+(?:[89a-fA-F][0-9a-fA-F]|[0-9a-fA-F]{3,})\\s*})");
+
+    /**
+     * One regex token, so that a {@code \b}/{@code \B} assertion is only ever seen on its own: a
+     * {@code \Q...\E} literal, a whole character class (where {@code \b} is a backspace), any other
+     * escape, or one character.
+     */
+    private static final Pattern REGEX_TOKEN = Pattern.compile(
+            "\\\\Q[\\s\\S]*?(?:\\\\E|\\z)"
+                    + "|\\[\\^?]?(?:\\\\[\\s\\S]|[^\\]\\\\])*(?:]|\\z)"
+                    + "|\\\\[\\s\\S]"
+                    + "|[\\s\\S]");
+
+    private static boolean needsUtf8(String pattern) {
+        return pattern.chars().anyMatch(c -> c > 0x7F) || UNICODE_ESCAPE.matcher(pattern).find();
+    }
+
+    private static boolean hasWordBoundaryAssertion(String pattern) {
+        return REGEX_TOKEN.matcher(pattern).results()
+                .map(MatchResult::group)
+                .anyMatch(token -> token.equals("\\b") || token.equals("\\B"));
     }
 
     // ── Flag conversion ───────────────────────────────────────────────────────

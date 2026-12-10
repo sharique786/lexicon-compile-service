@@ -134,9 +134,38 @@ public record TermCompilationResult(
         String patternFormulaTemplate,
 
         @JsonIgnore
-        String exclusionFormulaTemplate
+        String exclusionFormulaTemplate,
+
+        @JsonIgnore
+        List<String> combinationLeaves
 
 ) {
+    /**
+     * Constructor without {@link #combinationLeaves} (null) — every result that is not a decomposed,
+     * non-AND-NOT PASS term.
+     */
+    public TermCompilationResult(String termId, String termDescription, CompilationStatus compilationStatus,
+                                 List<String> regexPattern, String errorLog, String translationError,
+                                 int hyperscanFlags, boolean requiresExclusionCheck, List<String> exclusionRegex,
+                                 String resolvedPatterns, Integer hyperscanExpressionId,
+                                 List<Integer> requiredExpressionIds, List<Integer> excludedExpressionIds,
+                                 String patternMapping, String patternFormulaTemplate,
+                                 String exclusionFormulaTemplate) {
+        this(termId, termDescription, compilationStatus, regexPattern, errorLog, translationError,
+                hyperscanFlags, requiresExclusionCheck, exclusionRegex, resolvedPatterns,
+                hyperscanExpressionId, requiredExpressionIds, excludedExpressionIds, patternMapping,
+                patternFormulaTemplate, exclusionFormulaTemplate, null);
+    }
+
+    /**
+     * The patterns the {@code .hdb}'s native COMBINATION should use as sub-expressions: the
+     * start-of-word-only {@link #combinationLeaves} when the translator supplied them (a trailing
+     * {@code \b} is rejected inside a COMBINATION), otherwise {@link #regexPattern} itself.
+     */
+    @JsonIgnore
+    public List<String> combinationSubExpressions() {
+        return combinationLeaves != null ? combinationLeaves : regexPattern;
+    }
     // ── Factory methods ───────────────────────────────────────────────────────
 
     /**
@@ -156,6 +185,23 @@ public record TermCompilationResult(
                                              String resolvedPatterns,
                                              String patternFormulaTemplate,
                                              String exclusionFormulaTemplate) {
+        return pass(input, regexPattern, hyperscanFlags, requiresExclusionCheck, exclusionRegex,
+                resolvedPatterns, patternFormulaTemplate, exclusionFormulaTemplate, null);
+    }
+
+    /**
+     * {@link #pass(TypedCompileRequest.TermInput, List, int, boolean, List, String, String, String)} plus the
+     * {@code .hdb}-only {@link #combinationLeaves} (null unless the term was decomposed without AND NOT).
+     */
+    public static TermCompilationResult pass(TypedCompileRequest.TermInput input,
+                                             List<String> regexPattern,
+                                             int hyperscanFlags,
+                                             boolean requiresExclusionCheck,
+                                             List<String> exclusionRegex,
+                                             String resolvedPatterns,
+                                             String patternFormulaTemplate,
+                                             String exclusionFormulaTemplate,
+                                             List<String> combinationLeaves) {
         return new TermCompilationResult(
                 input.termId(), input.termDescription(),
                 CompilationStatus.PASS,
@@ -163,7 +209,7 @@ public record TermCompilationResult(
                 hyperscanFlags, requiresExclusionCheck, exclusionRegex,
                 resolvedPatterns,
                 null, null, null, null,
-                patternFormulaTemplate, exclusionFormulaTemplate);
+                patternFormulaTemplate, exclusionFormulaTemplate, combinationLeaves);
     }
 
     /**
@@ -235,7 +281,7 @@ public record TermCompilationResult(
                 hyperscanFlags, requiresExclusionCheck, exclusionRegex,
                 resolvedPatterns,
                 id, null, null, patternMapping,
-                patternFormulaTemplate, exclusionFormulaTemplate);
+                patternFormulaTemplate, exclusionFormulaTemplate, combinationLeaves);
     }
 
     /**
@@ -261,7 +307,7 @@ public record TermCompilationResult(
                 hyperscanFlags, requiresExclusionCheck, exclusionRegex,
                 resolvedPatterns,
                 null, requiredExpressionIds, excludedExpressionIds, patternMapping,
-                patternFormulaTemplate, exclusionFormulaTemplate);
+                patternFormulaTemplate, exclusionFormulaTemplate, combinationLeaves);
     }
 
     /**

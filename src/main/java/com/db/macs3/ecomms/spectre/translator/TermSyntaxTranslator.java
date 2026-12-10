@@ -147,15 +147,18 @@ public final class TermSyntaxTranslator {
             Ast ast = parseResult.ast();
             List<String> warnings = new ArrayList<>(parseResult.warnings());
 
-            // Whole-word matching (\b) is decided once, for the whole term, up front: a term with
-            // any non-ASCII text gets UCP, which Hyperscan rejects \b under — so it keeps plain
-            // substring matching, and says so.
-            boolean wordBoundaries = !PatternCodeGenerator.containsNonAscii(ast);
-            if (!wordBoundaries && PatternCodeGenerator.hasBoundaryCandidate(ast)) {
-                warnings.add("Whole-word matching was not applied: this term contains non-ASCII "
-                        + "characters (Unicode mode), where Hyperscan does not support word boundaries, "
-                        + "so its words also match inside longer words. Use only ASCII text in a term "
-                        + "if whole-word matching is required.");
+            // Whole-word matching (\b) applies to every term, non-ASCII ones included. Hyperscan
+            // rejects \b under UCP, so a non-ASCII term that gets a \b compiles under UTF8 without
+            // UCP (ParseContext#computeFlags). It used to skip \b entirely instead, which let
+            // "WA" match inside "warst" and "msg" inside "msg_type" for any term that also
+            // contained one accented word.
+            boolean wordBoundaries = true;
+            if (PatternCodeGenerator.containsNonAscii(ast) && PatternCodeGenerator.hasBoundaryCandidate(ast)) {
+                warnings.add("This term contains non-ASCII characters, so the \\b on its ASCII word edges is "
+                        + "evaluated by Hyperscan in ASCII mode: an accented letter right next to such an edge "
+                        + "counts as a boundary (e.g. 'ber' would match inside 'über'). Edges that are "
+                        + "non-ASCII letters use an explicit ASCII-separator check instead, so a non-ASCII "
+                        + "punctuation mark or non-breaking space next to them does not count as a boundary.");
             }
             ParseContext ctx = new ParseContext(wordBoundaries);
 
@@ -221,30 +224,30 @@ public final class TermSyntaxTranslator {
             // then discarded entirely, since this branch always sets requiresExclusionCheck=false.
             rejectNestedAndNot(ast, preprocessed);
 
+            // regexPattern leaves and resolvedPatterns keep BOTH boundaries: downstream consumers
+            // (Lexicon Scan Engine / Scanner Service) re-evaluate them with java.util.regex, where a
+            // trailing \b is fine, and that evaluation is the real hit decision.
             PatternDecomposer.Result fullResult = PatternDecomposer.decompose(ast, ctx);
-            PatternDecomposer.Result result = fullResult;
-            if (wordBoundaries && fullResult.leaves().size() > 1) {
-                // These leaves become sub-expressions of a native COMBINATION if the single merged
-                // pattern turns out not to be safe — and Hyperscan rejects a combination whose
-                // sub-expression ends in \b ("Have unordered match in sub-expressions"). So the
-                // fallback leaves are regenerated with a LEADING boundary only; the full-boundary
-                // decomposition above is kept for the merged single pattern's resolvedPatterns text.
-                result = PatternDecomposer.decompose(ast, new ParseContext(true, false));
-            }
             int flags = ctx.computeFlags();
             rejectOversizedOrWithProximity(ast, preprocessed, wordBoundaries, flags);
-            SideResult required = resolveSide(ast, result, flags, wordBoundaries, preprocessed, "term", warnings);
+            SideResult required = resolveSide(ast, fullResult, flags, wordBoundaries, preprocessed, "term", warnings);
             warnings.addAll(ctx.getWarnings());
 
-            String resolvedPattern = fullResult.resolvedText();
+            List<String> combinationLeaves = null;
             if (required.isDecomposed()) {
-                // resolvedPatterns must stay byte-identical to the leaves actually used.
-                resolvedPattern = result.resolvedText();
-                if (wordBoundaries && PatternCodeGenerator.hasBoundaryCandidate(ast)) {
-                    warnings.add("Whole-word matching is start-of-word only for this term: it was split "
-                            + "into independent leaves combined natively by Hyperscan, which cannot "
-                            + "express an end-of-word boundary, so a word may still match as the "
-                            + "prefix of a longer word (e.g. 'pd' in 'pdf', but not in 'updates').");
+                // The .hdb's native COMBINATION cannot take those leaves as they are: Hyperscan rejects
+                // a combination sub-expression ending in \b ("Have unordered match in sub-expressions").
+                // So the .hdb gets a start-of-word-only copy of the same leaves (same walk, same count and
+                // order) — a looser pre-filter; the trailing boundary is enforced downstream from
+                // regexPattern/resolvedPatterns.
+                combinationLeaves = PatternDecomposer.decompose(ast, new ParseContext(true, false)).leaves();
+                for (String leaf : combinationLeaves) {
+                    HyperscanCompiler.ValidationResult v = compiler.validate(leaf, flags);
+                    if (!v.isPass()) {
+                        throw new TranslationException("One part of this term is too large or complex to compile: '"
+                                + preprocessed + "'. Reduce the number of OR alternatives or wildcards (*) within"
+                                + " each parenthesised group, or split this into multiple simpler lexicon terms.");
+                    }
                 }
             }
 
@@ -253,8 +256,8 @@ public final class TermSyntaxTranslator {
 
             return new TranslationResult.Success(
                     required.patterns(), flags, false, null,
-                    List.copyOf(warnings), resolvedPattern,
-                    required.formulaTemplate(), null);
+                    List.copyOf(warnings), fullResult.resolvedText(),
+                    required.formulaTemplate(), null, combinationLeaves);
 
         } catch (TranslationException te) {
             log.warn("Translation failed for '{}': {}", rawExpression, te.getMessage());

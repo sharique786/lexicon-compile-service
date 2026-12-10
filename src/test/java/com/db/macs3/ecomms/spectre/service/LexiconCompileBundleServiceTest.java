@@ -49,6 +49,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("LexiconCompileBundleService Tests")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class LexiconCompileBundleServiceTest {
+    /** Non-ASCII (Latin-family) edge boundaries, as PatternCodeGenerator resolves them. */
+    static final String NW = com.db.macs3.ecomms.spectre.translator.BoundaryPatterns.NON_WORD;
+    static final String LEAD = "(?:^|" + NW + ")";
+    static final String TRAIL = "(?:" + NW + "|\\z)";
+
 
     private LexiconCompileBundleService bundleService;
 
@@ -444,7 +449,7 @@ class LexiconCompileBundleServiceTest {
         // non-ASCII terms: no \b (UCP rejects it) — a wrapped one would silently never hit
         assertThat(results.get(1).regexPattern()).containsExactly("股票");
         assertThat(results.get(2).regexPattern()).containsExactly("שוק");
-        assertThat(results.get(3).regexPattern()).containsExactly("übergeh\\S*");
+        assertThat(results.get(3).regexPattern()).containsExactly(LEAD + "übergeh\\S*");
         assertThat(bundle.hasDatabase()).isTrue();
 
         String message = "מניפולציה בשוק יכולה להניב רווחים גדולים. אנחנו יכולים להשתמש בזה לפני ההכרזה."
@@ -691,14 +696,16 @@ class LexiconCompileBundleServiceTest {
         // No gap fragment is baked onto any leaf any more — each leaf is a pure,
         // gap-less fragment; the FOLLOWEDBY{4} chain is instead conveyed literally
         // in resolvedPatterns below.
+        // Whole-word boundaries apply even though the term has non-ASCII text ("übergeh*").
         assertThat(result.regexPattern()).containsExactly(
-                "(?:versuch nicht|mach\\S* nicht|tu\\S* nicht|vermeide)",
-                "(?:frontrun\\S*|front run\\S*|übergeh\\S*|überspring\\S*)",
-                "(?:das|dies|mich|sie|flow|Druck|Ausdruck)");
+                "(?:\\bversuch nicht\\b|\\bmach\\S* nicht\\b|\\btu\\S* nicht\\b|\\bvermeide\\b)",
+                "(?:\\bfrontrun\\S*|\\bfront run\\S*|" + LEAD + "übergeh\\S*|" + LEAD + "überspring\\S*)",
+                "(?:\\bdas\\b|\\bdies\\b|\\bmich\\b|\\bsie\\b|\\bflow\\b|\\bDruck\\b|\\bAusdruck\\b)");
         assertThat(result.resolvedPatterns()).isEqualTo(
-                "(((?:versuch nicht|mach\\S* nicht|tu\\S* nicht|vermeide)) FOLLOWEDBY{4} "
-                + "((?:frontrun\\S*|front run\\S*|übergeh\\S*|überspring\\S*))) FOLLOWEDBY{4} "
-                + "((?:das|dies|mich|sie|flow|Druck|Ausdruck))");
+                "(((?:\\bversuch nicht\\b|\\bmach\\S* nicht\\b|\\btu\\S* nicht\\b|\\bvermeide\\b)) FOLLOWEDBY{4} "
+                + "((?:\\bfrontrun\\S*|\\bfront run\\S*|" + LEAD + "übergeh\\S*|" + LEAD + "überspring\\S*))) FOLLOWEDBY{4} "
+                + "((?:\\bdas\\b|\\bdies\\b|\\bmich\\b|\\bsie\\b|\\bflow\\b|\\bDruck\\b|\\bAusdruck\\b))");
+        assertThat(bundle.hyperscanDatabaseBytes()).isNotNull(); // COMBINATION over leading-only copies compiles
         assertThat(result.hyperscanExpressionId()).isEqualTo(4);
         assertThat(result.patternMapping()).isEqualTo("(5&6&7)");
     }
@@ -725,9 +732,10 @@ class LexiconCompileBundleServiceTest {
 
         assertThat(result.isPass()).isTrue();
         assertThat(result.regexPattern()).containsExactly(
-                "(?:\\bmanipulate|\\bfront run)", "(?:\\bprice|\\bspread)", "\\bstock");
+                "(?:\\bmanipulate\\b|\\bfront run\\b)", "(?:\\bprice\\b|\\bspread\\b)", "\\bstock\\b");
         assertThat(result.resolvedPatterns()).isEqualTo(
-                "((?:\\bmanipulate|\\bfront run)) NEAR{5} (((?:\\bprice|\\bspread)) NEAR{5} \\bstock)");
+                "((?:\\bmanipulate\\b|\\bfront run\\b)) NEAR{5} (((?:\\bprice\\b|\\bspread\\b)) NEAR{5} \\bstock\\b)");
+        assertThat(bundle.hyperscanDatabaseBytes()).isNotNull();
         assertThat(result.hyperscanExpressionId()).isEqualTo(53);
         assertThat(result.patternMapping()).isEqualTo("(54&(55&56))");
     }

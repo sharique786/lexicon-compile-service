@@ -19,6 +19,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @DisplayName("Whole-word matching of literals")
 class WholeWordMatchingTest {
+    /** Non-ASCII (Latin-family) edge boundaries, as PatternCodeGenerator resolves them. */
+    static final String NW = PatternCodeGenerator.NON_WORD;
+    static final String LEAD = "(?:^|" + NW + ")";
+    static final String TRAIL = "(?:" + NW + "|\\z)";
+
 
     private HyperscanCompiler compiler;
     private TermSyntaxTranslator translator;
@@ -104,11 +109,14 @@ class WholeWordMatchingTest {
     }
 
     @Test
-    @DisplayName("a term with non-ASCII text keeps substring matching (UCP rejects \\b) and warns")
-    void nonAscii_skipsBoundariesAndWarns() {
+    @DisplayName("a term with non-ASCII text is whole-word too, on its ASCII edges (UTF8 without UCP)")
+    void nonAscii_getsBoundaries() throws Exception {
         var s = translateOk("(café) OR (pd)");
-        assertThat(s.hsPatterns()).containsExactly("(?:café|pd)");
-        assertThat(s.warnings()).anyMatch(w -> w.contains("Whole-word matching was not applied"));
+        assertThat(s.hsPatterns()).containsExactly("(?:\\bcafé" + TRAIL + "|\\bpd\\b)");
+        assertThat(s.hsFlags() & 64).as("UCP must be off when \\b is used").isZero();
+        assertThat(matches("(café) OR (pd)", "following updates")).isFalse();
+        assertThat(matches("(café) OR (pd)", "um CAFÉ por favor")).isTrue();
+        assertThat(s.warnings()).anyMatch(w -> w.contains("ASCII mode"));
     }
 
     @Test
@@ -150,21 +158,21 @@ class WholeWordMatchingTest {
     }
 
     @Test
-    @DisplayName("decomposition-fallback leaves (native COMBINATION sub-expressions) carry a leading "
-            + "boundary only — Hyperscan rejects a trailing one — and the term says so")
-    void decomposedLeaves_leadingBoundaryOnly() {
+    @DisplayName("decomposed leaves keep both boundaries in regexPattern/resolvedPatterns; only the .hdb "
+            + "COMBINATION copy (combinationLeaves) is leading-boundary only — Hyperscan rejects a trailing one")
+    void decomposedLeaves_fullBoundaries_combinationCopyLeadingOnly() {
         String overBudget = "(((wordA word B OR wordC* wordD OR wordE* wordF OR wordG) "
                 + "FOLLOWEDBY{4} (wordH* OR wordI wordJ* wordK OR wordL* wordM OR wordN)) FOLLOWEDBY{4} "
                 + "(wordO* OR wordP* wordQ OR wordR* wordS OR wordT))";
         var s = translateOk(overBudget);
         assertThat(s.hsPatterns()).hasSize(3);
-        assertThat(s.hsPatterns()).allSatisfy(leaf -> {
+        assertThat(s.hsPatterns().getFirst()).isEqualTo("(?:\\bwordA word B\\b|\\bwordC\\S* wordD\\b|\\bwordE\\S* wordF\\b|\\bwordG\\b)");
+        assertThat(s.combinationLeaves()).hasSize(3).allSatisfy(leaf -> {
             assertThat(leaf).contains("\\b");
             assertThat(leaf).doesNotContain("\\b)").doesNotContain("\\b|");
             assertThat(leaf).doesNotEndWith("\\b");
         });
-        assertThat(s.warnings()).anyMatch(w -> w.contains("start-of-word only"));
-        // resolvedPatterns stays byte-identical to the leaves actually used
-        assertThat(s.resolvedPattern()).contains(s.hsPatterns().getFirst());
+        // resolvedPatterns stays byte-identical to regexPattern's leaves
+        s.hsPatterns().forEach(leaf -> assertThat(s.resolvedPattern()).contains(leaf));
     }
 }

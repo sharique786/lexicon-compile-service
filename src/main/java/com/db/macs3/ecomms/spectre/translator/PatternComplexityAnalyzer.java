@@ -161,9 +161,10 @@ final class PatternComplexityAnalyzer {
     /**
      * Collects a subtree's raw lexicon text, enough for {@link ScriptDetector#detectCombined} to
      * classify its script without running code generation. {@link ScriptDetector} ignores ASCII
-     * punctuation and wildcard characters, so raw text is safe input.
+     * punctuation and wildcard characters, so raw text is safe input. {@link PatternCodeGenerator} uses
+     * the same text to classify NEAR/FOLLOWEDBY operands, so the estimate and the generated gap agree.
      */
-    private static String collectText(Ast ast) {
+    static String collectText(Ast ast) {
         return switch (ast) {
             case Ast.Or or -> or.operands().stream().map(PatternComplexityAnalyzer::collectText)
                     .reduce((textSoFar, nextText) -> textSoFar + " " + nextText).orElse("");

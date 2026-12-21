@@ -140,10 +140,11 @@ The number becomes the term's Hyperscan expression id; a malformed or duplicate 
 the **whole** request before any term compiles (HTTP 400). `/compile` and `/compile/csv` accept any
 non-blank `termId`.
 
-**`requestType` is honoured only by `/compile/bundle`.** `/compile` validates the field but always
-translates every term as Natural Language; `/compile/csv` always builds a Natural Language request.
-A Regex-type request sent to `/compile` therefore fails per term (the regex is parsed as operator
-language) — use `/compile/bundle` for Regex-type terms.
+**`requestType` is honoured by every compile endpoint.** `/compile` and `/compile/bundle` read it from
+the JSON body; `/compile/csv` takes an optional `requestType` form field (default `"Natural Language"`).
+A `"Regex"` request compiles each term as raw PCRE on all three endpoints, through the same code. Both
+types share the same initial validation: a blank term, or one containing U+FFFD (mis-encoded), is
+`FAILED` with the same `translationError`, and every term is trimmed and NFC-normalised first.
 
 ---
 
@@ -673,9 +674,10 @@ body) and `Accept-Encoding: gzip`.
 
 ### `POST /api/lexicon/compile/csv`
 
-Multipart form field `file` (a two-column CSV) and optional `ruleName` (defaults to the file name
-without its extension). A UUID `request_id` is generated. The response has the `/compile` shape with
-no `requestType`.
+Multipart form field `file` (a two-column CSV), optional `ruleName` (defaults to the file name
+without its extension) and optional `requestType` (`"Natural Language"`, the default, or `"Regex"`;
+any other value → HTTP 400). A UUID `request_id` is generated. The response has the `/compile` shape
+with no `requestType`.
 
 ```
 Term ID, Term Description
@@ -747,8 +749,9 @@ shown) compiles a probe pattern to verify the native library.
 
 ## Regex-type terms
 
-`requestType: "Regex"` (bundle endpoint) treats `termDescription` as a finished PCRE pattern:
+`requestType: "Regex"` (any compile endpoint) treats `termDescription` as a finished PCRE pattern:
 
+* first the same initial validation as Natural Language (blank / U+FFFD rejected; trimmed, NFC-normalised);
 * compiled verbatim — no operator-language translation; `NEAR{5}` is just a PCRE repetition;
 * validated with real Hyperscan; a rejection is `FAILED` with Hyperscan's message in `errorLog`;
 * flags: `CASELESS|DOTALL|SOM_LEFTMOST` for a Latin pattern, plus `UTF8|UCP` for any other script — so a
@@ -914,8 +917,6 @@ Source layout:
 * **Client errors return HTTP 500.** Malformed JSON, a wrong content type and an unknown `requestType`
   value are caught by the catch-all exception handler and reported as `500 Internal server error`
   instead of 400/415.
-* **`/compile` and `/compile/csv` ignore `requestType`.** Only `/compile/bundle` compiles Regex-type
-  terms; on the other endpoints a regex is parsed as operator language and normally fails.
 * **Translation warnings are not in the response** — they are logged only, so a consumer cannot tell
   from the JSON that a gap was clamped or whole-word matching was skipped. A fallback is visible as a
   multi-entry `regexPattern`.

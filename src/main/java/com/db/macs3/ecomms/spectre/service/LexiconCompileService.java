@@ -3,6 +3,8 @@ package com.db.macs3.ecomms.spectre.service;
 import com.db.macs3.ecomms.spectre.hyperscan.HyperscanCompiler;
 import com.db.macs3.ecomms.spectre.model.CompileResponse;
 import com.db.macs3.ecomms.spectre.model.TermCompilationResult;
+import com.db.macs3.ecomms.spectre.model.TermType;
+import com.db.macs3.ecomms.spectre.validation.TermDescriptionValidator;
 import com.db.macs3.ecomms.spectre.model.TypedCompileRequest;
 import com.db.macs3.ecomms.spectre.translator.TermSyntaxTranslator;
 import com.db.macs3.ecomms.spectre.translator.TranslationResult;
@@ -21,9 +23,10 @@ import java.util.List;
  *
  * <p>Per term: {@link TermSyntaxTranslator#translate} turns the operator-language description into
  * Hyperscan-validated pattern(s) and flags (it already validated them against real Hyperscan), and the
- * outcome becomes a {@link TermCompilationResult}. Every term is treated as Natural Language here —
- * {@link TypedCompileRequest#getRequestType()} is not consulted, so a Regex-type request is only
- * honoured by {@code /compile/bundle}.
+ * outcome becomes a {@link TermCompilationResult}. The request's {@link TypedCompileRequest#getRequestType()}
+ * is honoured: a {@code "Regex"} request compiles every term as a raw PCRE pattern ({@link #compileRegexTerm}),
+ * exactly as {@code /compile/bundle} does. Both types share the same initial validation
+ * ({@link TermDescriptionValidator}).
  *
  * <p>Translation warnings (fallback to leaves, clamped gaps, skipped whole-word matching, ...) are
  * logged, not returned: the response carries no {@code warnings} field.
@@ -58,12 +61,14 @@ public class LexiconCompileService {
      */
     public CompileResponse compile(TypedCompileRequest request) {
         long startMs = System.currentTimeMillis();
-        log.info("Compiling {} term(s) for rule '{}'",
-                request.getTerms().size(), request.getLexiconRuleName());
+        TermType requestType = request.getRequestType() == null
+                ? TermType.NATURAL_LANGUAGE : request.getRequestType();
+        log.info("Compiling {} {} term(s) for rule '{}'",
+                request.getTerms().size(), requestType.jsonValue(), request.getLexiconRuleName());
 
         List<TermCompilationResult> results = new ArrayList<>(request.getTerms().size());
         for (TypedCompileRequest.TermInput term : request.getTerms()) {
-            TermCompilationResult result = compileTerm(term);
+            TermCompilationResult result = compileTerm(term, requestType);
             results.add(result);
             if (result.isPass()) {
                 passCounter.increment();
@@ -104,6 +109,50 @@ public class LexiconCompileService {
      * exception during translation becomes a FAILED result rather than an error response.
      */
     public TermCompilationResult compileTerm(TypedCompileRequest.TermInput term) {
+        return compileTerm(term, TermType.NATURAL_LANGUAGE);
+    }
+
+    /**
+     * Compiles one term according to its request type: {@link TermType#REGEX} through
+     * {@link #compileRegexTerm}, anything else (including null) through the Natural-Language translator.
+     * Every endpoint ({@code /compile}, {@code /compile/csv}, {@code /compile/bundle}) goes through here,
+     * so a term gets the same validation and result whichever endpoint it was sent to.
+     */
+    public TermCompilationResult compileTerm(TypedCompileRequest.TermInput term, TermType requestType) {
+        return requestType == TermType.REGEX ? compileRegexTerm(term) : compileNaturalLanguageTerm(term);
+    }
+
+    /**
+     * Compiles a Regex-type term. It first goes through the same initial validation and normalisation as a
+     * Natural-Language term ({@link TermDescriptionValidator}: null/blank and U+FFFD rejected with the same
+     * {@code translationError} message, then trim + NFC); the resulting pattern is otherwise used verbatim —
+     * no translation, no {@code resolvedPatterns}, {@code requiresExclusionCheck} always false. Flags come from
+     * the pattern's content ({@link HyperscanCompiler#regexTermFlags}) and the pattern is validated by real
+     * Hyperscan; a rejection is FAILED with the Hyperscan message in {@code errorLog}. An unexpected exception
+     * is a FAILED result too, as on the Natural-Language path.
+     */
+    public TermCompilationResult compileRegexTerm(TypedCompileRequest.TermInput term) {
+        try {
+            String pattern;
+            switch (TermDescriptionValidator.validate(term.termDescription())) {
+                case TermDescriptionValidator.Outcome.Invalid invalid -> {
+                    return TermCompilationResult.failedTranslation(term, invalid.message());
+                }
+                case TermDescriptionValidator.Outcome.Valid valid -> pattern = valid.normalized();
+            }
+            int hyperscanFlags = HyperscanCompiler.regexTermFlags(pattern);
+            HyperscanCompiler.ValidationResult validation = compiler.validate(pattern, hyperscanFlags);
+            return validation.isPass()
+                    ? TermCompilationResult.pass(term, List.of(pattern), hyperscanFlags)
+                    : TermCompilationResult.failedHyperscan(
+                    term, List.of(pattern), validation.errorMessage(), hyperscanFlags);
+        } catch (Exception e) {
+            log.error("Regex compilation threw exception for termId='{}': {}", term.termId(), e.getMessage(), e);
+            return TermCompilationResult.failedTranslation(term, "Compilation threw exception: " + e.getMessage());
+        }
+    }
+
+    private TermCompilationResult compileNaturalLanguageTerm(TypedCompileRequest.TermInput term) {
         TranslationResult translation;
         try {
             translation = translator.translate(term.termDescription());

@@ -59,6 +59,74 @@ class LexiconCompileServiceTest {
         return service.compile(req);
     }
 
+    private CompileResponse compileAs(TermType type, String... descriptions) {
+        var req = new TypedCompileRequest();
+        req.setRequestId(UUID.randomUUID().toString());
+        req.setLexiconRuleName("typed_rule");
+        req.setRequestType(type);
+        List<TypedCompileRequest.TermInput> terms = new ArrayList<>();
+        for (int i = 0; i < descriptions.length; i++) {
+            terms.add(new TypedCompileRequest.TermInput("typed_rule::" + (i + 1), descriptions[i]));
+        }
+        req.setTerms(terms);
+        return service.compile(req);
+    }
+
+    // ── requestType is honoured by /compile (and /compile/csv) ────────────────
+
+    @Test
+    @Order(0)
+    @DisplayName("/compile Regex request: the pattern is compiled verbatim, never translated as operator language")
+    void regexRequest_compiledVerbatim() {
+        var result = compileAs(TermType.REGEX, "price NEAR.{5} stock").results().getFirst();
+        assertThat(result.compilationStatus()).isEqualTo(CompilationStatus.PASS);
+        assertThat(result.regexPattern()).containsExactly("price NEAR.{5} stock");
+        assertThat(result.resolvedPatterns()).isNull();
+        assertThat(result.requiresExclusionCheck()).isFalse();
+    }
+
+    @Test
+    @Order(0)
+    @DisplayName("/compile Regex request: invalid PCRE → FAILED with Hyperscan errorLog")
+    void regexRequest_invalidPattern() {
+        var result = compileAs(TermType.REGEX, "[unclosed").results().getFirst();
+        assertThat(result.compilationStatus()).isEqualTo(CompilationStatus.FAILED);
+        assertThat(result.errorLog()).isNotBlank();
+    }
+
+    @Test
+    @Order(0)
+    @DisplayName("/compile: blank / U+FFFD terms fail with the same translationError for both request types")
+    void initialValidation_sameForBothRequestTypes() {
+        for (String description : List.of("   ", "pr\uFFFDce")) {
+            var nl = compileAs(TermType.NATURAL_LANGUAGE, description).results().getFirst();
+            var rx = compileAs(TermType.REGEX, description).results().getFirst();
+            assertThat(nl.compilationStatus()).isEqualTo(CompilationStatus.FAILED);
+            assertThat(rx.compilationStatus()).isEqualTo(CompilationStatus.FAILED);
+            assertThat(rx.translationError()).isNotBlank().isEqualTo(nl.translationError());
+        }
+    }
+
+    @Test
+    @Order(0)
+    @DisplayName("/compile/csv honours requestType=Regex; default stays Natural Language")
+    void csvRequestType() throws Exception {
+        var csvService = new CsvCompileService(service);
+        String csv = "Term ID,Term Description\nr::1,(?:price|spread)\n";
+
+        var regex = csvService.compileFromCsv(
+                new java.io.ByteArrayInputStream(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                "r", UUID.randomUUID().toString(), TermType.REGEX).results().getFirst();
+        assertThat(regex.compilationStatus()).isEqualTo(CompilationStatus.PASS);
+        assertThat(regex.regexPattern()).containsExactly("(?:price|spread)");
+        assertThat(regex.resolvedPatterns()).isNull();
+
+        var nl = csvService.compileFromCsv(
+                new java.io.ByteArrayInputStream(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                "r", UUID.randomUUID().toString()).results().getFirst();
+        assertThat(nl.resolvedPatterns()).isNotNull();   // went through the translator
+    }
+
     // ── Spec examples from requirements ───────────────────────────────────────
 
     @Test

@@ -451,12 +451,19 @@ collapsed to `{0,0}` (an invalid repeat) and `NEAR{30}`..`NEAR{50}` silently fel
 containing `\b` is now trialled under the non-UCP flag set it will really compile with
 (`TRIAL_COMPILE_FLAGS_ASCII`). Covered by `WholeWordMatchingTest.longProximityDistance_staysOneWholeWordPattern`.
 
-**A term containing U+FFFD is rejected** (`TermSyntaxTranslator.translate`): the replacement character means the
-term was mis-encoded before it arrived, and it would otherwise compile to a PASS pattern that can never match.
+**Initial term validation is shared by both request types** (`validation.TermDescriptionValidator`, called by
+`TermSyntaxTranslator.translate` and `LexiconCompileBundleService#compileRegexTerm`): null/blank and U+FFFD
+(the term was mis-encoded before it arrived — it would otherwise compile to a PASS pattern that can never match)
+are rejected with the same `translationError` for Natural Language and Regex, and both are trimmed + NFC-normalised.
+Only the CSV `""`→`"` unescape stays Natural-Language-only. Don't re-add type-specific copies of these checks.
+**`requestType` is honoured by all three endpoints**: `/compile` (JSON body), `/compile/csv` (optional
+`requestType` form field, default Natural Language, unknown value → 400) and `/compile/bundle` all dispatch
+through `LexiconCompileService#compileTerm(term, type)` / `#compileRegexTerm` — one Regex path, one NL path.
+The Lexicon Scanner Service sends `requestType`, so a Regex term it sends to `/compile` is now compiled as PCRE
+instead of being parsed as operator language.
 
 **Behaviours worth knowing (documented in README "Known limitations")**: translation warnings are logged, never
-returned (`LexiconCompileService#compileTerm`); `/compile` and `/compile/csv` ignore `requestType` (only
-`/compile/bundle` honours `"Regex"`); framework request-parsing failures (malformed JSON, bad `requestType`,
+returned (`LexiconCompileService#compileTerm`); framework request-parsing failures (malformed JSON, bad `requestType`,
 wrong content type) are swallowed by `GlobalExceptionHandler`'s catch-all and surface as HTTP 500.
 
 **Cross-service impact**: `regexPattern`/`exclusionRegex`/`resolvedPatterns`

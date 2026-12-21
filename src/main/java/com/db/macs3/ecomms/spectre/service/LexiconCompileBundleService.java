@@ -27,7 +27,9 @@ import java.util.regex.Pattern;
  * <p><b>Term types.</b> The request's root {@code requestType} applies to all its terms:
  * <ul>
  *   <li>{@code NATURAL_LANGUAGE} — {@link LexiconCompileService#compileTerm}, identical to {@code /compile}.</li>
- *   <li>{@code REGEX} — {@code termDescription} is already PCRE and is validated and compiled as given, with
+ *   <li>{@code REGEX} — {@link LexiconCompileService#compileRegexTerm}, identical to {@code /compile}:
+ *       {@code termDescription} is already PCRE. It passes the same initial validation as a
+ *       Natural-Language term, then is validated and compiled as given, with
  *       no translation and no {@code resolvedPatterns}. Flags come from
  *       {@link HyperscanCompiler#regexTermFlags}: {@code CASELESS|DOTALL}, plus {@code UTF8} for non-ASCII
  *       content and {@code UCP} unless the pattern uses {@code \b}. {@code requiresExclusionCheck} is always false.</li>
@@ -112,7 +114,7 @@ public class LexiconCompileBundleService {
             TermCompilationResult termResult;
             if (isRegexType) {
                 regexTermCounter.increment();
-                termResult = compileRegexTerm(termInput);
+                termResult = compileService.compileRegexTerm(termInput); // exact same pipeline as /compile
             } else {
                 naturalLanguageTermCounter.increment();
                 termResult = compileService.compileTerm(termInput); // exact same pipeline as /compile
@@ -206,26 +208,6 @@ public class LexiconCompileBundleService {
         }
 
         return termNumberByTermId;
-    }
-
-    // ── Regex-type term handling ─────────────────────────────────────────────
-
-    /**
-     * Compiles a Regex-type term: the pattern is {@code termDescription} verbatim. Flags are derived from
-     * the pattern's content ({@link HyperscanCompiler#regexTermFlags}), so a Cyrillic or Korean regex gets
-     * UTF8 without the caller knowing the bitmask, and the pattern is validated with real Hyperscan. A rejection is a FAILED result with the
-     * Hyperscan message in {@code errorLog}.
-     */
-    private TermCompilationResult compileRegexTerm(TypedCompileRequest.TermInput termInput) {
-        String pattern = termInput.termDescription();
-        int hyperscanFlags = HyperscanCompiler.regexTermFlags(pattern);
-
-        HyperscanCompiler.ValidationResult validation = compiler.validate(pattern, hyperscanFlags);
-
-        return validation.isPass()
-                ? TermCompilationResult.pass(termInput, List.of(pattern), hyperscanFlags)
-                : TermCompilationResult.failedHyperscan(
-                termInput, List.of(pattern), validation.errorMessage(), hyperscanFlags);
     }
 
     // ── Combined database ────────────────────────────────────────────────────

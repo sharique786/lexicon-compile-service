@@ -1,6 +1,7 @@
 package com.db.macs3.ecomms.spectre.controller;
 
 import com.db.macs3.ecomms.spectre.model.CompileResponse;
+import com.db.macs3.ecomms.spectre.model.TermType;
 import com.db.macs3.ecomms.spectre.model.TypedCompileRequest;
 import com.db.macs3.ecomms.spectre.service.CsvCompileService;
 import com.db.macs3.ecomms.spectre.service.LexiconCompileBundleService;
@@ -100,8 +101,9 @@ public class LexiconCompileController {
     /**
      * Compiles lexicon terms from a JSON body. {@link TypedCompileRequest} is the request type shared with
      * {@code /compile/bundle}: {@code request_id}, {@code lexiconRuleName}, {@code requestType} and a
-     * non-empty {@code terms} list are all required. {@code requestType} is validated but this endpoint
-     * translates every term as Natural Language; only {@code /compile/bundle} honours {@code "Regex"}.
+     * non-empty {@code terms} list are all required. {@code requestType} is honoured: {@code "Regex"} compiles
+     * every term as a raw PCRE pattern, exactly as {@code /compile/bundle} does, with the same initial
+     * validation as Natural Language.
      *
      * <p>Recommended client headers: {@code Content-Encoding: gzip} for a compressed body and
      * {@code Accept-Encoding: gzip} for a compressed response.
@@ -143,15 +145,26 @@ public class LexiconCompileController {
      * {@code request_id} is generated and echoed in the response.
      *
      * @param file     the CSV file (UTF-8, BOM optional); an empty file is rejected with HTTP 400
-     * @param ruleName optional rule name; defaults to the file name without its extension
+     * @param ruleName    optional rule name; defaults to the file name without its extension
+     * @param requestType optional, exactly {@code "Natural Language"} (default) or {@code "Regex"}; any other
+     *                    value is rejected with HTTP 400
      * @return the per-term results
      */
-    public ResponseEntity<CompileResponse> compileCsv(
+    public ResponseEntity<?> compileCsv(
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "ruleName", required = false) String ruleName) {
+            @RequestParam(value = "ruleName", required = false) String ruleName,
+            @RequestParam(value = "requestType", required = false) String requestType) {
 
         if (file.isEmpty()) {
             return ResponseEntity.badRequest().build();
+        }
+
+        TermType termType;
+        try {
+            termType = (requestType == null || requestType.isBlank())
+                    ? TermType.NATURAL_LANGUAGE : TermType.fromJsonValue(requestType.trim());
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("status", 400, "error", e.getMessage()));
         }
 
         String effectiveRule = (ruleName != null && !ruleName.isBlank())
@@ -162,12 +175,12 @@ public class LexiconCompileController {
         // so callers can correlate requests to responses end-to-end.
         String requestId = UUID.randomUUID().toString();
 
-        log.info("POST /compile/csv — file='{}', ruleName='{}', size={}, request_id={}",
-                file.getOriginalFilename(), effectiveRule, file.getSize(), requestId);
+        log.info("POST /compile/csv — file='{}', ruleName='{}', requestType='{}', size={}, request_id={}",
+                file.getOriginalFilename(), effectiveRule, termType.jsonValue(), file.getSize(), requestId);
 
         try {
             return ResponseEntity.ok(
-                    csvCompileService.compileFromCsv(file.getInputStream(), effectiveRule, requestId));
+                    csvCompileService.compileFromCsv(file.getInputStream(), effectiveRule, requestId, termType));
         } catch (IOException e) {
             log.error("Failed to parse CSV: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();

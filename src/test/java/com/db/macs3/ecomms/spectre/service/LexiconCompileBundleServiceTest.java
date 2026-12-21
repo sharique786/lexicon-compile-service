@@ -291,6 +291,37 @@ class LexiconCompileBundleServiceTest {
         assertThat(result.regexPattern().getFirst()).isEqualTo("price NEAR.{5} stock");
     }
 
+    // ── Initial validation is identical for both request types ──────────────────────────
+
+    @org.junit.jupiter.params.ParameterizedTest(name = "[{index}] {0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"   ", "pr\uFFFDce"})
+    @Order(34)
+    @DisplayName("Initial validation: a blank or mis-encoded (U+FFFD) term fails with the SAME translationError "
+            + "for Natural Language and Regex")
+    void initialValidation_sameForBothRequestTypes(String description) {
+        var nl = bundleService.buildBundle(naturalLanguage("same_validation", description))
+                .jsonResponse().results().getFirst();
+        var rx = bundleService.buildBundle(regex("same_validation", description))
+                .jsonResponse().results().getFirst();
+
+        assertThat(nl.compilationStatus()).isEqualTo(CompilationStatus.FAILED);
+        assertThat(rx.compilationStatus()).isEqualTo(CompilationStatus.FAILED);
+        assertThat(rx.translationError()).isNotBlank().isEqualTo(nl.translationError());
+        assertThat(rx.errorLog()).isNull();
+    }
+
+    @Test
+    @Order(35)
+    @DisplayName("Initial normalisation: a Regex term is trimmed and NFC-normalised exactly like a Natural Language term")
+    void initialNormalisation_regexTrimmedAndNfc() {
+        // "cafe" + U+0301 (decomposed é), surrounded by whitespace
+        var rx = bundleService.buildBundle(regex("same_normalisation", "  cafe\u0301  "))
+                .jsonResponse().results().getFirst();
+
+        assertThat(rx.compilationStatus()).isEqualTo(CompilationStatus.PASS);
+        assertThat(rx.regexPattern()).containsExactly("caf\u00E9");
+    }
+
     // ── All-Regex and all-Natural-Language scenarios ────────────────────────────────────
 
     @Test

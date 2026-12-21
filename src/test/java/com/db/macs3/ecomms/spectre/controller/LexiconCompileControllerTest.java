@@ -335,6 +335,30 @@ class LexiconCompileControllerTest {
                 .andExpect(jsonPath("$.lexiconRuleName").value("my_rule"));
     }
 
+    @Test
+    @Order(33)
+    @DisplayName("POST /compile/csv — requestType=Regex compiles each row as raw PCRE")
+    void csvRegexRequestType() throws Exception {
+        String csv = "Term ID, Term Description\n"
+                + "rx_rule::1, (?:price|spread)\n";
+        var file = new MockMultipartFile("file", "rx_rule.csv",
+                "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/lexicon/compile/csv").file(file).param("requestType", "Regex"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results[0].compilationStatus").value("PASS"))
+                .andExpect(jsonPath("$.results[0].regexPattern[0]").value("(?:price|spread)"));
+    }
+
+    @Test
+    @Order(34)
+    @DisplayName("POST /compile/csv — unknown requestType → HTTP 400")
+    void csvBadRequestType400() throws Exception {
+        var file = new MockMultipartFile("file", "x.csv", "text/csv",
+                "Term ID, Term Description\nx::1, price\n".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/lexicon/compile/csv").file(file).param("requestType", "regex"))
+                .andExpect(status().isBadRequest());
+    }
+
     // ═════════════════════════════════════════════════════════════════════════
     // SECTION 5: Health and multi-language
     // ═════════════════════════════════════════════════════════════════════════

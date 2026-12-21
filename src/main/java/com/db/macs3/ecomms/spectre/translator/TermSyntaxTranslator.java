@@ -1,7 +1,7 @@
 package com.db.macs3.ecomms.spectre.translator;
 
 import com.db.macs3.ecomms.spectre.hyperscan.HyperscanCompiler;
-import com.ibm.icu.text.Normalizer2;
+import com.db.macs3.ecomms.spectre.validation.TermDescriptionValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -125,21 +125,17 @@ public final class TermSyntaxTranslator {
      * @return {@link TranslationResult.Success}, or {@link TranslationResult.Error} with an actionable message
      */
     public TranslationResult translate(String rawExpression) {
-        if (rawExpression == null || rawExpression.isBlank()) {
-            return TranslationResult.error("Term description is null or blank");
-        }
-        if (rawExpression.indexOf('\uFFFD') >= 0) {
-            // U+FFFD is what a UTF-8 decoder substitutes for bytes it could not decode — the term
-            // was already corrupted before it reached this service (e.g. a client or CSV saved in
-            // a legacy code page, so 'ü' arrived as '?'-like garbage). It would compile to PASS
-            // but can never match real text, so fail loudly instead of silently missing words.
-            return TranslationResult.error("Term contains the Unicode replacement character U+FFFD, "
-                    + "meaning it was mis-encoded before reaching this service. Re-send the request as "
-                    + "UTF-8 (JSON body with 'Content-Type: application/json; charset=UTF-8', CSV saved "
-                    + "as UTF-8). Term: '" + rawExpression + "'");
+        // Initial validation (null/blank, U+FFFD) and normalisation (trim, NFC) are shared with
+        // Regex-type terms — see TermDescriptionValidator.
+        String normalized;
+        switch (TermDescriptionValidator.validate(rawExpression)) {
+            case TermDescriptionValidator.Outcome.Invalid invalid -> {
+                return TranslationResult.error(invalid.message());
+            }
+            case TermDescriptionValidator.Outcome.Valid valid -> normalized = valid.normalized();
         }
         try {
-            String preprocessed = preprocess(rawExpression);
+            String preprocessed = preprocess(normalized);
             log.debug("Translating: '{}'", preprocessed);
 
             List<Token> tokens = Tokenizer.tokenize(preprocessed);
@@ -497,12 +493,9 @@ public final class TermSyntaxTranslator {
     // ── Pre-processing ────────────────────────────────────────────────────────
 
     /**
-     * Normalises the raw expression before tokenizing:
-     * <ol>
-     *   <li>Trim whitespace</li>
-     *   <li>Unescape CSV double-quote encoding: {@code ""} → {@code "}</li>
-     *   <li>Unicode NFC normalisation (ICU4J) for consistent multi-language handling</li>
-     * </ol>
+     * Operator-language-specific preprocessing, applied after the shared {@link TermDescriptionValidator}
+     * step (which already trimmed and NFC-normalised the text): unescape CSV double-quote encoding
+     * {@code ""} → {@code "}. Not applied to Regex-type terms, where {@code ""} is ordinary pattern text.
      *
      * <p>Outer {@code "..."} wrapping is intentionally NOT stripped here —
      * {@link Tokenizer} recognises a quoted phrase as its own token type,
@@ -511,14 +504,7 @@ public final class TermSyntaxTranslator {
      * their content to normal tokenization, silently losing the "always
      * literal" guarantee quotes are supposed to provide.
      */
-    private String preprocess(String raw) {
-        String normalizedText = raw.trim();
-        normalizedText = normalizedText.replace("\"\"", "\"");
-        try {
-            normalizedText = Normalizer2.getNFCInstance().normalize(normalizedText);
-        } catch (Exception e) {
-            log.debug("ICU4J normalisation skipped: {}", e.getMessage());
-        }
-        return normalizedText;
+    private String preprocess(String normalized) {
+        return normalized.replace("\"\"", "\"");
     }
 }

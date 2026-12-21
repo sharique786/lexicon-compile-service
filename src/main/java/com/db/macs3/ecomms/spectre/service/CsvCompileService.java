@@ -35,8 +35,8 @@ import java.util.List;
  *   <li>Skipped: blank rows, rows whose first cell starts with {@code #}, and rows with fewer than two
  *       columns (logged). Extra columns are ignored.</li>
  * </ul>
- * Every row is Natural-Language syntax: the service builds a {@link TypedCompileRequest} with
- * {@code requestType = NATURAL_LANGUAGE}. CSV parsing itself is lenient — a bad row never fails the
+ * Every row is interpreted as the upload's {@code requestType} (Natural Language by default, or Regex): the
+ * service builds a {@link TypedCompileRequest} with that type and compiles it exactly like {@code /compile}. CSV parsing itself is lenient — a bad row never fails the
  * upload; a bad TERM fails only that term's result.
  */
 @Service
@@ -60,14 +60,26 @@ public class CsvCompileService {
      */
     public CompileResponse compileFromCsv(InputStream csvStream, String ruleName, String requestId)
             throws IOException {
+        return compileFromCsv(csvStream, ruleName, requestId, TermType.NATURAL_LANGUAGE);
+    }
+
+    /**
+     * Parses the CSV and compiles every term as {@code requestType}: Natural-Language syntax, or raw PCRE
+     * for {@link TermType#REGEX} — the same per-type pipeline and initial validation as {@code /compile}.
+     *
+     * @param requestType how every row's description is interpreted; null means Natural Language
+     */
+    public CompileResponse compileFromCsv(InputStream csvStream, String ruleName, String requestId,
+                                          TermType requestType) throws IOException {
         List<TypedCompileRequest.TermInput> terms = parseCsv(csvStream, ruleName);
-        log.info("CSV parsed: {} terms for rule '{}' (request_id={})",
-                terms.size(), ruleName, requestId);
+        TermType effectiveType = requestType == null ? TermType.NATURAL_LANGUAGE : requestType;
+        log.info("CSV parsed: {} {} terms for rule '{}' (request_id={})",
+                terms.size(), effectiveType.jsonValue(), ruleName, requestId);
 
         TypedCompileRequest request = new TypedCompileRequest();
         request.setRequestId(requestId);
         request.setLexiconRuleName(ruleName);
-        request.setRequestType(TermType.NATURAL_LANGUAGE);
+        request.setRequestType(effectiveType);
         request.setTerms(terms);
         // SOM_LEFTMOST application is decided internally, per-expression, based on whether
         // it's a plain, QUIET, or COMBINATION expression -- see HyperscanCompiler.
